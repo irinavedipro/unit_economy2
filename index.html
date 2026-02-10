@@ -1,0 +1,765 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Unit Profit Simulator v11.0</title>
+    
+    <!-- React & Babel -->
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <style>
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translateY(10px) scale(0.98); }
+            to { opacity: 1; transform: translateY(0) scale(1); }
+        }
+        .animate-fade-in {
+            animation: fadeIn 0.3s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+        }
+        .safe-area-bottom {
+            padding-bottom: env(safe-area-inset-bottom, 20px);
+        }
+        input[type=range] {
+            -webkit-appearance: none; 
+            background: transparent; 
+        }
+        input[type=range]::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            height: 20px;
+            width: 20px;
+            border-radius: 50%;
+            background: #4f46e5;
+            cursor: pointer;
+            margin-top: -8px;
+            box-shadow: 0 2px 5px rgba(0,0,0,0.2);
+            transition: transform 0.1s;
+        }
+        input[type=range]::-webkit-slider-thumb:hover {
+            transform: scale(1.1);
+        }
+        input[type=range]::-webkit-slider-runnable-track {
+            width: 100%;
+            height: 4px;
+            cursor: pointer;
+            background: #e2e8f0;
+            border-radius: 2px;
+        }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            background-color: #f8fafc;
+            color: #0f172a;
+        }
+        .funnel-step-shape {
+            clip-path: polygon(0 0, 100% 0, 92% 100%, 8% 100%);
+            transition: all 0.5s ease-out;
+        }
+        .funnel-step-last {
+            clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%);
+            border-radius: 0 0 16px 16px;
+        }
+        .term-link {
+            border-bottom: 1px dashed rgba(255,255,255,0.6);
+            cursor: help;
+            transition: all 0.2s;
+        }
+        .term-link:hover {
+            opacity: 1;
+            border-bottom-style: solid;
+        }
+        .term-link-dark {
+            border-bottom: 1px dashed rgba(79, 70, 229, 0.4);
+            cursor: help;
+        }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useMemo, useId } = React;
+
+        // --- CONSTANTS ---
+        const DEFINITIONS = {
+            CPL: { 
+                title: "CPL (Цена заявки)", 
+                official: "Cost Per Lead — стоимость одной заявки в рекламном кабинете.",
+                simple: "Цифра из кабинета Яндекса. Сколько вы платите системе за один контакт." 
+            },
+            RealCPL: { 
+                title: "Реальный CPL", 
+                official: "Fully Loaded CPL = (Бюджет + ФОТ) / Лиды.",
+                simple: "Честная цена. Бюджет + зарплата маркетолога, поделенные на количество лидов. Это реальная стоимость звонка для вашего кармана." 
+            },
+            DRR: { 
+                title: "ДРР (Доля Рекламы)", 
+                official: "Доля Рекламных Расходов = (Бюджет / Выручка) × 100%.",
+                simple: "Какой процент от выручки вы отдали рекламной площадке." 
+            },
+            TotalDRR: { 
+                title: "ДРР (Итоговый)", 
+                official: "Total Marketing Ratio = (Бюджет + Зарплаты) / Выручка.",
+                simple: "Самая честная цифра. Какую часть денег съедает весь отдел маркетинга вместе с рекламой. Если растет, а прибыль падает — у вас проблемы." 
+            },
+            MTP: { 
+                title: "Доля маркетинга в прибыли", 
+                official: "Marketing To Profit Ratio.",
+                simple: "Какой кусок от заработанной прибыли вы отдаете обратно в маркетинг, чтобы этот бизнес вообще работал. Если больше 50% — вы работаете на Яндекс." 
+            },
+            PBM: { 
+                title: "Прибыль ДО маркетинга", 
+                official: "Операционная прибыль до вычета расходов на привлечение.",
+                simple: "Деньги, которые бизнес заработал «сам по себе» (продали минус купили, минус аренда), из которых вы потом оплачиваете рекламу." 
+            },
+            CAC: { 
+                title: "CAC (Стоимость клиента)", 
+                official: "Customer Acquisition Cost.",
+                simple: "Цена одного реального покупателя. Сколько денег ушло, чтобы один человек заплатил вам." 
+            },
+             DrrMargin: {
+                title: "ДРР от Маржи",
+                official: "Отношение маркетингового бюджета к Валовой Прибыли (Марже).",
+                simple: "Критически важный показатель. Оборот может быть большим, а маржа маленькой. Этот процент показывает, сколько вы тратите из реально заработанных денег, а не из «оборотных»."
+            }
+        };
+
+        const BENCHMARKS = {
+            construction: { 
+                name: 'Кейс: Стройка (План 40 домов)', 
+                check: 5500000, 
+                salesGoal: 40, // 40 домов в год
+                cpl: 2500, // Цена заявки
+                cr1: 30, // Лид -> Кач.Лид (Квал)
+                cr2: 20, // Кач.Лид -> Встреча
+                cr3: 30, // Встреча -> Сделка
+                margin: 40, 
+                tax: 7, 
+                comm: 1, 
+                salary: 500000, 
+                office: 520000 
+            },
+            services: { 
+                name: 'Услуги / B2B', 
+                check: 50000, salesGoal: 100, cpl: 1500, cr1: 40, cr2: 30, cr3: 20, margin: 50, tax: 6, comm: 0, salary: 50000, office: 30000 
+            }
+        };
+
+        // --- ICONS ---
+        const Icon = ({ path, className, size = 24 }) => (
+            <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}>{path}</svg>
+        );
+
+        const Icons = {
+            Calculator: (p) => <Icon {...p} path={<><rect x="4" y="2" width="16" height="20" rx="2"/><line x1="8" x2="16" y1="6" y2="6"/><line x1="16" x2="16" y1="14" y2="18"/><path d="M16 10h.01"/><path d="M12 10h.01"/><path d="M8 10h.01"/><path d="M12 14h.01"/><path d="M8 14h.01"/><path d="M12 18h.01"/><path d="M8 18h.01"/></>} />,
+            Info: (p) => <Icon {...p} path={<><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></>} />,
+            Banknote: (p) => <Icon {...p} path={<><rect width="20" height="12" x="2" y="6" rx="2" /><circle cx="12" cy="12" r="2" /><path d="M6 12h.01M18 12h.01" /></>} />, 
+            Send: (p) => <Icon {...p} path={<><line x1="22" x2="11" y1="2" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></>} />,
+            Plus: (p) => <Icon {...p} path={<><path d="M5 12h14"/><path d="M12 5v14"/></>} />,
+            Trash2: (p) => <Icon {...p} path={<><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/></>} />,
+            Briefcase: (p) => <Icon {...p} path={<><rect width="20" height="14" x="2" y="7" rx="2" ry="2"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/></>} />,
+            ShoppingBag: (p) => <Icon {...p} path={<><path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z"/><path d="M3 6h18"/><path d="M16 10a4 4 0 0 1-8 0"/></>} />,
+            GraduationCap: (p) => <Icon {...p} path={<><path d="M22 10v6M2 10l10-5 10 5-10 5z"/><path d="M6 12v5c3 3 9 3 12 0v-5"/></>} />,
+            Sliders: (p) => <Icon {...p} path={<><line x1="4" x2="4" y1="21" y2="14"/><line x1="4" x2="4" y1="10" y2="3"/><line x1="12" x2="12" y1="21" y2="12"/><line x1="12" x2="12" y1="8" y2="3"/><line x1="20" x2="20" y1="21" y2="16"/><line x1="20" x2="20" y1="12" y2="3"/><line x1="2" x2="6" y1="14" y2="14"/><line x1="10" x2="14" y1="8" y2="8"/><line x1="18" x2="22" y1="16" y2="16"/></>} />,
+            CheckCircle2: (p) => <Icon {...p} path={<><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></>} />,
+            XCircle: (p) => <Icon {...p} path={<><circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/></>} />,
+            RefreshCw: (p) => <Icon {...p} path={<><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></>} />,
+            TrendingUp: (p) => <Icon {...p} path={<><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/></>} />,
+            AlertTriangle: (p) => <Icon {...p} path={<><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" x2="12" y1="9" y2="13"/><line x1="12" x2="12.01" y1="17" y2="17"/></>} />,
+            Target: (p) => <Icon {...p} path={<><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></>} />,
+            ChevronDown: (p) => <Icon {...p} path={<path d="m6 9 6 6 6-6"/>} />,
+            ChevronUp: (p) => <Icon {...p} path={<path d="m18 15-6-6-6 6"/>} />,
+            ChevronLeft: (p) => <Icon {...p} path={<path d="m15 18-6-6 6-6"/>} />,
+            ChevronRight: (p) => <Icon {...p} path={<path d="m9 18 6-6-6-6"/>} />,
+            HelpCircle: (p) => <Icon {...p} path={<><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></>} />,
+            PieChart: (p) => <Icon {...p} path={<><path d="M21.21 15.89A10 10 0 1 1 8 2.83"/><path d="M22 12A10 10 0 0 0 12 2v10z"/></>} />,
+            Filter: (p) => <Icon {...p} path={<polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/>} />,
+            Zap: (p) => <Icon {...p} path={<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>} />,
+            ArrowUpRight: (p) => <Icon {...p} path={<><path d="M7 7h10v10"/><path d="M7 17 17 7"/></>} />,
+            ArrowDownRight: (p) => <Icon {...p} path={<><path d="m7 7 10 10"/><path d="M17 7v10H7"/></>} />,
+            ArrowDown: (p) => <Icon {...p} path={<path d="M12 5v14M19 12l-7 7-7-7"/>} />,
+            Pointer: (p) => <Icon {...p} path={<path d="m3 3 7.07 16.97 2.51-7.39 7.39-2.51L3 3z"/>} />,
+            User: (p) => <Icon {...p} path={<><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></>} />,
+            CheckSquare: (p) => <Icon {...p} path={<><path d="m9 11 3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></>} />,
+            Home: (p) => <Icon {...p} path={<path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>} />
+        };
+
+        // --- GLOBAL HELPERS ---
+        const formatMoney = (val) => new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 0 }).format(val).replace(/\u00A0/g, ' ') + ' ₽';
+        const formatNum = (val) => new Intl.NumberFormat('ru-RU').format(val).replace(/\u00A0/g, ' ');
+        
+        // --- COMPONENTS ---
+        const FormattedInput = ({ label, value, onChange, suffix, tip, disabled }) => {
+            const inputId = useId();
+            const [displayValue, setDisplayValue] = useState(formatNum(value).replace(' ₽', ''));
+
+            useEffect(() => {
+                if (document.activeElement?.id !== inputId) {
+                     setDisplayValue(formatNum(value).replace(' ₽', ''));
+                }
+            }, [value, inputId]);
+
+            const handleChange = (e) => {
+                const rawValue = e.target.value.replace(/[^0-9]/g, ''); 
+                const numValue = Number(rawValue);
+                setDisplayValue(formatNum(numValue).replace(' ₽', '')); 
+                onChange(numValue);
+            };
+
+            return (
+                <div className="mb-4">
+                    {label && <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5">{label}</label>}
+                    <div className="relative group">
+                        <input 
+                            id={inputId}
+                            type="text" 
+                            inputMode="numeric" 
+                            value={displayValue} 
+                            onChange={handleChange} 
+                            disabled={disabled}
+                            className={`w-full border rounded-xl px-3 py-3 font-bold focus:outline-none focus:ring-2 focus:ring-indigo-500 transition-all shadow-sm text-lg ${disabled ? 'bg-slate-100 text-slate-400 border-slate-200' : 'bg-slate-50 text-slate-900 border-slate-200 focus:bg-white'}`} 
+                        />
+                        {suffix && <span className="absolute right-3 top-3.5 text-slate-400 font-medium pointer-events-none">{suffix}</span>}
+                    </div>
+                </div>
+            );
+        };
+        
+        const TableInput = ({ value, onChange, placeholder, align = 'left' }) => {
+            const [displayValue, setDisplayValue] = useState(formatNum(value));
+            useEffect(() => {
+                const numericDisplay = Number(displayValue.replace(/\s/g, ''));
+                if (numericDisplay !== value) {
+                        setDisplayValue(formatNum(value));
+                }
+            }, [value]);
+            const handleChange = (e) => {
+                const rawValue = e.target.value.replace(/[^0-9]/g, ''); 
+                const numValue = Number(rawValue);
+                setDisplayValue(formatNum(numValue)); 
+                onChange(numValue);
+            };
+            return (
+                <input type="text" inputMode="numeric" value={displayValue} placeholder={placeholder} onChange={handleChange} 
+                    className={`w-full bg-white border border-slate-200 rounded-lg px-2 py-1 text-sm font-mono focus:ring-1 focus:ring-indigo-500 outline-none text-${align}`} />
+            );
+        };
+
+        const DefinitionModal = ({ term, onClose }) => {
+            const data = DEFINITIONS[term];
+            if (!data) return null;
+            return (
+                <div className="fixed inset-0 bg-black/50 z-[100] flex items-center justify-center p-4 animate-fade-in" onClick={onClose}>
+                    <div className="bg-white rounded-2xl p-6 max-w-sm w-full shadow-2xl relative" onClick={e => e.stopPropagation()}>
+                        <button onClick={onClose} className="absolute top-4 right-4 text-slate-400 hover:text-slate-600"><Icons.XCircle size={24} /></button>
+                        <div className="flex items-center gap-2 mb-4 text-indigo-600"><Icons.Info size={24} /><h3 className="font-bold text-lg">{data.title}</h3></div>
+                        <div className="space-y-4">
+                            <div className="bg-slate-50 p-3 rounded-xl border border-slate-100">
+                                <div className="text-[10px] font-bold text-slate-400 uppercase mb-1">🎓 Официально</div>
+                                <div className="text-sm text-slate-700 leading-relaxed whitespace-pre-line">{data.official}</div>
+                            </div>
+                            <div>
+                                <div className="text-[10px] font-bold text-indigo-500 uppercase mb-1">🗣 По-простому</div>
+                                <div className="text-sm text-slate-800 leading-relaxed font-medium whitespace-pre-line">{data.simple}</div>
+                            </div>
+                        </div>
+                        <button onClick={onClose} className="w-full mt-6 bg-indigo-600 text-white py-3 rounded-xl font-bold hover:bg-indigo-700 transition-colors">Понятно</button>
+                    </div>
+                </div>
+            );
+        };
+
+        const ExpertInsight = ({ stats, isProfitable, onShowDefinition }) => {
+            const drr = stats.drrTotalRevenue;
+            const share = stats.marketingShareOfProfit;
+            
+            if (!isProfitable) {
+                return (
+                    <div className="bg-red-500/20 border border-red-500/30 rounded-xl p-4 mt-4">
+                        <div className="flex items-start gap-2 mb-2">
+                            <Icons.AlertTriangle className="text-red-100 shrink-0 mt-0.5" size={20} />
+                            <span className="font-bold text-red-100 text-sm">Вы спонсируете клиентов</span>
+                        </div>
+                        <p className="text-xs text-white/80 leading-relaxed mb-2">
+                            Прямо сейчас каждый заказ приносит вам убыток.
+                            Ваш <span className="term-link text-white font-bold cursor-pointer" onClick={() => onShowDefinition('RealCPL')}>Реальный CPL</span> составляет <strong>{formatMoney(Math.round(stats.realCPL))}</strong>.
+                            <br/><br/>
+                            <strong>Вердикт:</strong> Остановите рекламу. Нужно либо поднимать чек, либо чинить конверсию в продажу.
+                        </p>
+                    </div>
+                );
+            }
+
+            if (drr > 30) {
+                return (
+                     <div className="bg-orange-500/20 border border-orange-500/30 rounded-xl p-4 mt-4">
+                        <div className="flex items-start gap-2 mb-2">
+                            <Icons.AlertTriangle className="text-orange-100 shrink-0 mt-0.5" size={20} />
+                            <span className="font-bold text-orange-100 text-sm">Вы работаете на рекламную систему</span>
+                        </div>
+                        <p className="text-xs text-white/80 leading-relaxed">
+                            Маркетинг съедает огромную часть выручки. Это зона риска. <span className="term-link text-white cursor-pointer" onClick={() => onShowDefinition('TotalDRR')}>Итоговый ДРР</span> {drr.toFixed(1)}%.
+                        </p>
+                    </div>
+                );
+            }
+
+            return (
+                <div className="bg-emerald-500/20 border border-emerald-500/30 rounded-xl p-4 mt-4">
+                    <div className="flex items-start gap-2 mb-2">
+                        <Icons.CheckCircle2 className="text-emerald-100 shrink-0 mt-0.5" size={20} />
+                        <span className="font-bold text-emerald-100 text-sm">Печатный станок</span>
+                    </div>
+                    <p className="text-xs text-white/80 leading-relaxed">
+                        Модель здоровая. Вы отдаете {share.toFixed(0)}% прибыли на маркетинг. Можно масштабировать.
+                    </p>
+                </div>
+            );
+        };
+
+        const FunnelDetailModal = ({ step, onClose }) => {
+            if (!step) return null;
+            const StepIcon = step.icon || Icons.Info;
+
+            return (
+                <div className="fixed inset-0 bg-black/40 z-[100] flex items-end sm:items-center justify-center animate-fade-in" onClick={onClose}>
+                    <div className="bg-white rounded-t-2xl sm:rounded-2xl p-6 w-full max-w-sm shadow-2xl relative" onClick={e => e.stopPropagation()}>
+                        <div className="w-12 h-1.5 bg-slate-200 rounded-full mx-auto mb-4 sm:hidden"></div>
+                        <div className={`w-12 h-12 rounded-xl flex items-center justify-center mb-4 bg-${step.colorName}-100 text-${step.colorName}-600`}>
+                            <StepIcon size={24} />
+                        </div>
+                        <h3 className="text-xl font-bold text-slate-900 mb-1">{step.title}</h3>
+                        <div className="text-3xl font-bold text-slate-800 mb-4">{step.value} <span className="text-sm font-normal text-slate-400">{step.unit}</span></div>
+                        
+                        <div className="space-y-3 bg-slate-50 p-4 rounded-xl">
+                            {step.metrics.map((m, i) => (
+                                <div key={i} className="flex justify-between text-sm">
+                                    <span className="text-slate-500">{m.label}</span>
+                                    <span className="font-bold text-slate-800">{m.val}</span>
+                                </div>
+                            ))}
+                        </div>
+                        <button onClick={onClose} className="w-full mt-6 bg-slate-900 text-white py-3 rounded-xl font-bold active:scale-95 transition-transform">Закрыть</button>
+                    </div>
+                </div>
+            );
+        };
+
+        const FunnelVisualizer = ({ stats, cpc, cpl, crClickToLead, crLeadToQual, crQualToMeeting, crMeetingToDeal, avgCheck, onStepClick }) => {
+            const steps = [
+                {
+                    id: 'traffic', title: 'Трафик', value: formatNum(stats.clicksNeeded), unit: 'кликов', colorName: 'blue', icon: Icons.Pointer, width: '100%',
+                    metrics: [{label: 'Бюджет', val: formatMoney(stats.adBudget)}, {label: 'Цена клика (CPC)', val: `${cpc} ₽`}, {label: 'Конверсия в лид', val: `${crClickToLead}%`}]
+                },
+                {
+                    id: 'leads', title: 'Лиды', value: formatNum(stats.leadsNeeded), unit: 'заявок', colorName: 'indigo', icon: Icons.User, width: '90%',
+                    metrics: [{label: 'CPL (Кабинет)', val: `${Math.round(stats.derivedCpl)} ₽`}, {label: 'REAL CPL (С работой)', val: `${Math.round(stats.realCPL)} ₽`}]
+                },
+                {
+                    id: 'qual', title: 'Квалифицированные', value: formatNum(stats.qualLeadsNeeded), unit: 'лидов', colorName: 'purple', icon: Icons.CheckSquare, width: '80%',
+                    metrics: [{label: 'Конверсия во встречу', val: `${crLeadToQual}%`}]
+                },
+                {
+                    id: 'meet', title: 'Встречи / КП', value: formatNum(stats.meetingsNeeded), unit: 'встреч', colorName: 'fuchsia', icon: Icons.Briefcase, width: '70%',
+                    metrics: [{label: 'Конверсия в сделку', val: `${crQualToMeeting}%`}]
+                },
+                {
+                    id: 'deal', title: 'Продажи', value: stats.dealsNeeded, unit: 'сделок', colorName: 'emerald', icon: Icons.Banknote, width: '60%', isLast: true,
+                    metrics: [{label: 'Средний чек', val: formatMoney(avgCheck)}, {label: 'Выручка', val: formatMoney(stats.actualRevenue)}]
+                }
+            ];
+
+            return (
+                <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm mb-6">
+                    <div className="flex items-center justify-between mb-6">
+                        <div className="flex items-center gap-2 text-slate-600">
+                            <Icons.Sliders size={18} className="text-indigo-600" />
+                            <span className="text-xs font-bold uppercase tracking-wider">Ваша воронка (Нажми для деталей)</span>
+                        </div>
+                    </div>
+                    
+                    <div className="flex flex-col items-center gap-1">
+                        {steps.map((step, index) => (
+                             <div key={step.id} className="w-full relative flex justify-center group cursor-pointer" onClick={() => onStepClick(step)}>
+                                <div className={`funnel-step-shape ${step.isLast ? 'funnel-step-last' : ''} bg-${step.colorName}-600 ${step.isLast ? 'h-16' : 'h-14'} text-white flex items-center justify-center gap-6 px-4 shadow-md relative z-${50-index*10} transition-transform active:scale-95 group-hover:scale-105`} style={{ width: step.width }}>
+                                    <div className="text-center">
+                                        {step.id === 'traffic' ? (
+                                            <>
+                                                <div className="text-[9px] uppercase opacity-75 font-bold">Бюджет</div>
+                                                <div className="font-bold text-lg">{formatMoney(stats.adBudget)}</div>
+                                            </>
+                                        ) : (
+                                            <div className="flex flex-col items-center leading-tight">
+                                                <span className={`font-bold ${step.isLast ? 'text-3xl' : 'text-xl'}`}>{step.value}</span>
+                                                <span className="text-[10px] uppercase opacity-75 font-bold tracking-wider">{step.title}</span>
+                                            </div>
+                                        )}
+                                    </div>
+                                </div>
+                                {!step.isLast && (
+                                    <div className={`absolute -bottom-3 z-${50-index*10} bg-white rounded-full p-0.5 border border-slate-100 shadow-sm`}>
+                                        <Icons.ArrowDown className="w-3 h-3 text-slate-400 arrow-bounce" />
+                                    </div>
+                                )}
+                            </div>
+                        ))}
+                    </div>
+                </div>
+            );
+        };
+
+        // --- MAIN APP ---
+        const App = () => {
+            const [mode, setMode] = useState('pro'); 
+            const [showDefinitions, setShowDefinitions] = useState(null);
+            const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+            const [activeFunnelStep, setActiveFunnelStep] = useState(null);
+            
+            // 1. INPUTS
+            const [targetSalesCount, setTargetSalesCount] = useState(40); // 40 Sales/Year
+            const [avgCheck, setAvgCheck] = useState(5500000); 
+            const [marginPercent, setMarginPercent] = useState(40); 
+            const [period, setPeriod] = useState('year'); // Default view Year
+
+            // 2. CONVERSIONS & COSTS
+            const [cpl, setCpl] = useState(2500); 
+            const [cpc, setCpc] = useState(300); // Not primary in this logic but kept
+            const [crClickToLead, setCrClickToLead] = useState(1.5);
+
+            // Funnel Conversions (Bottom-Up Logic)
+            const [crLeadToQual, setCrLeadToQual] = useState(30); // Lead -> Qual
+            const [crQualToMeeting, setCrQualToMeeting] = useState(20); // Qual -> Meeting
+            const [crMeetingToDeal, setCrMeetingToDeal] = useState(30); // Meeting -> Deal
+            
+            // 3. EXPENSES
+            const [marketingFix, setMarketingFix] = useState(500000);
+            const [taxPercent, setTaxPercent] = useState(7);
+            const [commissionPercent, setCommissionPercent] = useState(1);
+            
+            const [fixedExpenses, setFixedExpenses] = useState([
+                { id: 1, name: 'Офис / Сервисы', amount: 520000 },
+                { id: 2, name: 'Прочее', amount: 0 }
+            ]);
+
+            const [activeBenchmark, setActiveBenchmark] = useState(null);
+
+            // --- ACTIONS ---
+            const toggleMode = (newMode) => setMode(newMode);
+
+            const addFixedExpense = () => setFixedExpenses([...fixedExpenses, { id: Date.now(), name: '', amount: 0 }]);
+            const removeFixedExpense = (id) => setFixedExpenses(fixedExpenses.filter(e => e.id !== id));
+            const updateFixedExpense = (id, field, value) => setFixedExpenses(fixedExpenses.map(e => e.id === id ? { ...e, [field]: value } : e));
+            
+            const applyBenchmark = (key) => {
+                const b = BENCHMARKS[key];
+                if (!b) return;
+
+                setCrClickToLead(b.crClick);
+                setCrLeadToQual(b.cr1); 
+                setCrQualToMeeting(b.cr2); 
+                setCrMeetingToDeal(b.cr3); 
+                setCpl(b.cpl);
+                setCpc(b.cpc);
+                
+                setAvgCheck(b.check);
+                setMarginPercent(b.margin);
+                setMarketingFix(b.salary);
+                setTaxPercent(b.tax);
+                setCommissionPercent(b.comm);
+                
+                if (key === 'construction') {
+                    setTargetSalesCount(b.salesGoal);
+                    setFixedExpenses([
+                        { id: 1, name: 'Офис / Сервисы', amount: b.office },
+                        { id: 2, name: 'Прочее', amount: 0 }
+                    ]);
+                } else {
+                     // Reset to defaults for other niches
+                     setFixedExpenses([
+                        { id: 1, name: 'Офис / Сервисы', amount: b.office },
+                        { id: 2, name: 'Прочее', amount: 0 }
+                    ]);
+                }
+                setActiveBenchmark(key);
+            };
+
+            // --- CORE LOGIC: REVERSE FUNNEL FROM SALES GOAL ---
+            const calculateEconomics = () => {
+                // Divisor determines the VIEW (Year = 1, Quarter = 4, Month = 12)
+                let divisor = 1;
+                if (period === 'quarter') divisor = 4;
+                if (period === 'month') divisor = 12;
+
+                // 1. Sales Goal for the selected Period
+                const dealsNeeded = targetSalesCount / divisor; 
+
+                // 2. Reverse Funnel Calculation
+                // Deals -> Meetings
+                const meetingsNeeded = dealsNeeded / (crMeetingToDeal / 100);
+                // Meetings -> Qual Leads
+                const qualLeadsNeeded = meetingsNeeded / (crQualToMeeting / 100);
+                // Qual Leads -> Leads (Raw)
+                const leadsNeeded = qualLeadsNeeded / (crLeadToQual / 100);
+                // Leads -> Clicks
+                const clicksNeeded = leadsNeeded / (crClickToLead / 100);
+
+                // 3. Financials
+                const actualRevenue = dealsNeeded * avgCheck;
+                const grossMarginRub = actualRevenue * (marginPercent / 100);
+                
+                // Costs
+                const adBudget = leadsNeeded * cpl;
+                
+                // Fixed costs are usually monthly, so we multiply them to match the period view
+                // WAIT. If input is 500k/month, and view is Year, we need 500k * 12.
+                // If view is Month, we need 500k * 1.
+                // The fixed expenses state usually stores Monthly value.
+                const monthsInPeriod = period === 'year' ? 12 : period === 'quarter' ? 3 : 1;
+                
+                const marketingLaborCost = marketingFix * monthsInPeriod;
+                const marketingTotalCost = adBudget + marketingLaborCost;
+
+                const totalFixed = fixedExpenses.reduce((sum, item) => sum + item.amount, 0) * monthsInPeriod;
+                
+                const taxAmount = actualRevenue * (taxPercent / 100);
+                const commAmount = actualRevenue * (commissionPercent / 100);
+                const totalVariableCosts = taxAmount + commAmount;
+
+                const totalExpenses = marketingTotalCost + totalFixed + totalVariableCosts;
+                const netProfit = grossMarginRub - totalExpenses;
+                const profitBeforeMarketing = grossMarginRub - totalFixed - totalVariableCosts;
+
+                // Metrics
+                const realCPL = leadsNeeded > 0 ? marketingTotalCost / leadsNeeded : 0;
+                const derivedCpl = leadsNeeded > 0 ? adBudget / leadsNeeded : 0; // Should match CPL input
+                
+                const drrRevenue = actualRevenue > 0 ? (adBudget / actualRevenue) * 100 : 0;
+                const drrTotalRevenue = actualRevenue > 0 ? (marketingTotalCost / actualRevenue) * 100 : 0;
+                const drrMargin = grossMarginRub > 0 ? (marketingTotalCost / grossMarginRub) * 100 : 0;
+                
+                const marketingShareOfProfit = profitBeforeMarketing > 0 ? (marketingTotalCost / profitBeforeMarketing) * 100 : (marketingTotalCost > 0 ? 100 : 0);
+                
+                let mtpStatus = 'normal';
+                if (profitBeforeMarketing <= 0) mtpStatus = 'no_profit';
+                else if (marketingShareOfProfit > 100) mtpStatus = 'critical';
+
+                // Helpers
+                const getDrrStatus = (val) => {
+                    if (val < 5) return { style: 'bg-emerald-500/20 text-emerald-100 border-emerald-500/50', label: 'СУПЕР', icon: <Icons.CheckCircle2 size={14} /> };
+                    if (val < 10) return { style: 'bg-yellow-500/20 text-yellow-100 border-yellow-500/50', label: 'НОРМА', icon: <Icons.Info size={14} /> };
+                    if (val < 15) return { style: 'bg-orange-500/20 text-orange-100 border-orange-500/50', label: 'РИСК', icon: <Icons.AlertTriangle size={14} /> };
+                    return { style: 'bg-red-500/20 text-red-100 border-red-500/50', label: 'УБЫТКИ', icon: <Icons.XCircle size={14} /> };
+                };
+                
+                const getDrrColor = (val) => {
+                     if (val < 5) return 'text-emerald-600 bg-emerald-50 border-emerald-100';
+                     if (val < 10) return 'text-yellow-600 bg-yellow-50 border-yellow-100';
+                     if (val < 15) return 'text-orange-600 bg-orange-50 border-orange-100';
+                     return 'text-red-600 bg-red-50 border-red-100';
+                };
+
+                return {
+                    dealsNeeded, actualRevenue, grossMarginRub, clicksNeeded, leadsNeeded, qualLeadsNeeded, meetingsNeeded,
+                    adBudget, marketingTotalCost, netProfit, profitBeforeMarketing,
+                    drrRevenue, drrTotalRevenue, drrMargin, marketingShareOfProfit, mtpStatus,
+                    totalFixedPeriod: totalFixed, totalVariableCosts,
+                    derivedCpl, realCPL,
+                    getDrrStatus, getDrrColor,
+                    cogs: actualRevenue - grossMarginRub
+                };
+            };
+
+            const stats = calculateEconomics();
+            const isProfitable = stats.netProfit > 0;
+
+            return (
+                <div className="min-h-screen bg-slate-100 font-sans text-slate-800 pb-32 md:pb-0">
+                    {showDefinitions && <DefinitionModal term={showDefinitions} onClose={() => setShowDefinitions(null)} />}
+                    {activeFunnelStep && <FunnelDetailModal step={activeFunnelStep} onClose={() => setActiveFunnelStep(null)} />}
+
+                    <header className="bg-white border-b border-slate-200 sticky top-0 z-40 shadow-sm"><div className="max-w-6xl mx-auto px-4 py-3 flex items-center justify-between"><div className="flex items-center gap-3"><div className="w-8 h-8 bg-indigo-600 rounded-lg flex items-center justify-center text-white shadow-md"><Icons.Calculator size={16} /></div><div className="leading-none"><h1 className="text-base font-bold text-slate-900">Unit Profit</h1><span className="text-[10px] text-slate-500 font-medium">Симулятор прибыли v11.0</span></div></div><div className="flex items-center gap-3"><div className="flex bg-slate-100 rounded-lg p-1"><button onClick={() => setMode('simple')} className={`px-3 py-1 text-xs font-bold rounded-md transition-all ${mode === 'simple' ? 'bg-white text-indigo-600 shadow-sm' : 'text-slate-500'}`}>Новичок</button><button onClick={() => setMode('pro')} className={`px-3 py-1 text-xs font-bold rounded-md transition-all ${mode === 'pro' ? 'bg-white text-indigo-600 shadow-sm' : 'text-slate-500'}`}>PRO</button></div><button onClick={() => setTargetSalesCount(40)} className="p-2 text-slate-400 hover:text-slate-600"><Icons.RefreshCw size={18} /></button></div></div></header>
+                    <main className="max-w-6xl mx-auto px-2 sm:px-4 py-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
+                        
+                        {/* LEFT COLUMN: INPUTS */}
+                        <div className="lg:col-span-7 space-y-4">
+                            
+                            {/* GOALS */}
+                            <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 card-shadow">
+                                <div className="flex items-center gap-2 mb-4 pb-2 border-b border-slate-100"><Icons.Target size={18} className="text-indigo-600" /><h2 className="font-bold text-slate-800">1. Цель (Годовая)</h2></div>
+                                <div className="space-y-4">
+                                    <div className="bg-indigo-50 p-4 rounded-xl border border-indigo-100 text-center">
+                                        <div className="text-xs text-indigo-500 font-bold uppercase mb-1">Цель продаж (шт/год)</div>
+                                        <div className="relative flex justify-center"><input type="text" value={targetSalesCount} onChange={(e) => setTargetSalesCount(Number(e.target.value))} className="w-full bg-transparent text-center text-3xl font-bold text-indigo-900 outline-none" /></div>
+                                        <input type="range" min="1" max="1000" step="1" value={targetSalesCount} onChange={(e) => setTargetSalesCount(Number(e.target.value))} className="w-full h-2 bg-indigo-200 rounded-lg appearance-none cursor-pointer accent-indigo-600 mt-2" />
+                                    </div>
+                                    <div className="grid grid-cols-2 gap-4">
+                                        <FormattedInput label="Средний чек" value={avgCheck} onChange={setAvgCheck} suffix="₽" />
+                                        <FormattedInput label="Маржинальность" value={marginPercent} onChange={setMarginPercent} suffix="%" />
+                                    </div>
+                                    <div className="flex bg-slate-100 p-1 rounded-xl">
+                                        {['month', 'quarter', 'year'].map(p => (
+                                            <button key={p} onClick={() => setPeriod(p)} className={`flex-1 py-2 rounded-lg text-xs font-bold uppercase tracking-wider transition-all ${period === p ? 'bg-white text-indigo-600 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}>
+                                                {p === 'month' ? 'Месяц' : p === 'quarter' ? 'Квартал' : 'Год'}
+                                            </button>
+                                        ))}
+                                    </div>
+                                </div>
+                            </div>
+
+                            {/* FUNNEL */}
+                            <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 card-shadow">
+                                <div className="flex items-center gap-2 mb-4 pb-2 border-b border-slate-100"><Icons.Sliders size={18} className="text-blue-600" /><h2 className="font-bold text-slate-800">2. Воронка (Обратный счет)</h2></div>
+                                <div className="bg-blue-50 border border-blue-100 rounded-xl p-4 mb-6 relative overflow-hidden"><div className="relative z-10"><div className="flex gap-2 items-start mb-3"><Icons.Info className="w-5 h-5 text-blue-500 mt-0.5 flex-shrink-0" /><h3 className="font-bold text-blue-900 text-sm">Не знаете свои цифры?</h3></div><div className="grid grid-cols-2 sm:grid-cols-2 gap-2">{Object.entries(BENCHMARKS).map(([key, val]) => (<button key={key} onClick={() => applyBenchmark(key)} className={`flex flex-col items-center justify-center p-2 rounded-lg border text-center transition-all ${activeBenchmark === key ? 'bg-white border-blue-500 shadow-md ring-1 ring-blue-500' : 'bg-white/60 border-blue-200 hover:bg-white'}`}><span className={`mb-1 ${activeBenchmark === key ? 'text-blue-600' : 'text-slate-400'}`}>{key === 'services' && <Icons.Briefcase size={16} />}{key === 'ecommerce' && <Icons.ShoppingBag size={16} />}{key === 'infobiz' && <Icons.GraduationCap size={16} />}{key === 'construction' && <Icons.Target size={16} />}</span><span className={`text-[10px] font-bold leading-tight ${activeBenchmark === key ? 'text-blue-800' : 'text-slate-500'}`}>{val.name}</span></button>))}</div></div></div>
+                                <div className="space-y-4">
+                                    <div className="pt-4 border-t border-slate-100">
+                                        <div className="flex items-center gap-2 mb-1.5"><label className="text-xs font-bold text-slate-500 uppercase tracking-wider">Цена заявки (CPL)</label><button onClick={() => setShowDefinitions('CPL')} className="text-indigo-400 hover:text-indigo-600"><Icons.HelpCircle size={14} /></button></div>
+                                        <FormattedInput label="" value={cpl} onChange={setCpl} suffix="₽" />
+                                    </div>
+                                    <div className="grid grid-cols-1 gap-4">
+                                        <FormattedInput label="CR Встреча -> Сделка (%)" value={crMeetingToDeal} onChange={setCrMeetingToDeal} suffix="%" />
+                                        <FormattedInput label="CR Квал.Лид -> Встреча (%)" value={crQualToMeeting} onChange={setCrQualToMeeting} suffix="%" />
+                                        <FormattedInput label="CR Лид -> Квал.Лид (%)" value={crLeadToQual} onChange={setCrLeadToQual} suffix="%" />
+                                        {mode === 'pro' && <FormattedInput label="CR Клик -> Лид (%)" value={crClickToLead} onChange={setCrClickToLead} suffix="%" />}
+                                    </div>
+                                </div>
+                            </div>
+
+                            {/* EXPENSES */}
+                            <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 card-shadow">
+                                <div className="flex items-center gap-2 mb-4 pb-2 border-b border-slate-100"><Icons.Banknote size={18} className="text-emerald-600" /><h2 className="font-bold text-slate-800">3. Расходы</h2></div>
+                                <div className="bg-indigo-50 p-4 rounded-xl border border-indigo-100 mb-6">
+                                    <div className="text-xs font-bold text-indigo-800 mb-2 uppercase tracking-wider">ЗП Маркетолога (Фикс/мес)</div>
+                                    <FormattedInput label="" value={marketingFix} onChange={setMarketingFix} suffix="₽" />
+                                    <div className="text-[10px] text-indigo-600 opacity-80">Зарплаты таргетологов, агентств и т.д. Влияет на реальный CPL.</div>
+                                </div>
+                                <div className="mb-6">
+                                    <div className="flex justify-between items-center mb-3"><label className="text-xs font-bold text-slate-500 uppercase tracking-wider">Переменные (% от выручки)</label></div>
+                                    <div className="grid grid-cols-2 gap-3">
+                                        <div className="bg-slate-50 p-2 rounded-xl border border-slate-100 flex items-center justify-between"><span className="text-sm font-bold text-slate-700 ml-1">Налог</span><div className="relative w-16"><input type="number" value={taxPercent} placeholder="0" onChange={(e) => setTaxPercent(Number(e.target.value))} className="w-full bg-white border border-slate-200 rounded-lg px-1 py-1 text-sm text-right focus:ring-1 focus:ring-indigo-500 outline-none" /><span className="absolute right-4 top-1 text-slate-400 text-xs">%</span></div></div>
+                                        <div className="bg-slate-50 p-2 rounded-xl border border-slate-100 flex items-center justify-between"><span className="text-sm font-bold text-slate-700 ml-1">Комиссия</span><div className="relative w-16"><input type="number" value={commissionPercent} placeholder="0" onChange={(e) => setCommissionPercent(Number(e.target.value))} className="w-full bg-white border border-slate-200 rounded-lg px-1 py-1 text-sm text-right focus:ring-1 focus:ring-indigo-500 outline-none" /><span className="absolute right-4 top-1 text-slate-400 text-xs">%</span></div></div>
+                                    </div>
+                                </div>
+                                <div>
+                                    <div className="flex justify-between items-center mb-3"><label className="text-xs font-bold text-slate-500 uppercase tracking-wider">Постоянные (мес)</label><button onClick={addFixedExpense} className="text-indigo-600 hover:bg-indigo-50 p-1 rounded transition-colors"><Icons.Plus size={16} /></button></div>
+                                    <div className="space-y-3">
+                                        {fixedExpenses.map((expense) => (
+                                            <div key={expense.id} className="bg-slate-50 p-3 rounded-xl border border-slate-100 flex gap-2 items-center">
+                                                <input type="text" value={expense.name} placeholder="Название" onChange={(e) => updateFixedExpense(expense.id, 'name', e.target.value)} className="flex-1 bg-transparent border-none p-0 text-sm font-bold text-slate-700 focus:ring-0 placeholder:text-slate-300" />
+                                                <div className="relative w-32"><TableInput value={expense.amount} placeholder="0" align="right" onChange={(val) => updateFixedExpense(expense.id, 'amount', val)} /><span className="absolute right-6 top-1.5 text-slate-400 text-xs">₽</span></div>
+                                                <button onClick={() => removeFixedExpense(expense.id)} className="text-slate-300 hover:text-red-500 p-1"><Icons.Trash2 size={16} /></button>
+                                            </div>
+                                        ))}
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+
+                        {/* RIGHT COLUMN: RESULTS */}
+                        <div className="lg:col-span-5">
+                            <div className="pb-32 lg:pb-0">
+                                <div className={`rounded-3xl p-6 shadow-xl text-white transition-all duration-500 relative overflow-hidden ${isProfitable ? 'bg-slate-900' : 'bg-red-600'}`}>
+                                    <div className="absolute -right-10 -top-10 w-40 h-40 bg-white opacity-5 rounded-full blur-3xl"></div>
+                                    <div className="relative z-10">
+                                        <div className="text-xs font-bold text-white/70 mb-2 leading-relaxed">
+                                            Чтобы сделать <span className="text-white border-b border-white/30">{formatNum(stats.dealsNeeded)} продаж</span> ({period === 'year' ? 'в год' : period === 'quarter' ? 'в квартал' : 'в месяц'}), нужно привлечь <span className="text-white border-b border-white/30">{formatNum(Math.ceil(stats.leadsNeeded))} заявок</span>.
+                                        </div>
+                                        <div className="flex justify-between items-start mb-1 mt-4">
+                                            <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider opacity-80">
+                                                {isProfitable ? <Icons.CheckCircle2 size={14}/> : <Icons.XCircle size={14}/>} Чистая прибыль
+                                            </div>
+                                        </div>
+                                        <div className="text-4xl font-bold mb-1 tracking-tight">{formatMoney(stats.netProfit)}</div>
+                                        
+                                        <div className="mt-4 space-y-2">
+                                            {/* DRR BLOCK */}
+                                            {[
+                                                { label: 'ДРР (Реклама)', val: stats.drrRevenue, status: stats.getDrrStatus(stats.drrRevenue), term: 'DRR' },
+                                                { label: 'ДРР (Итоговый)', val: stats.drrTotalRevenue, status: stats.getDrrStatus(stats.drrTotalRevenue), term: 'TotalDRR' }
+                                            ].map((item, i) => (
+                                                <div key={i} className={`p-2 rounded-lg flex justify-between items-center text-xs font-bold border ${item.status.style} cursor-pointer hover:bg-white/10 transition-colors`} onClick={() => setShowDefinitions(item.term)}>
+                                                    <div className="flex items-center gap-2 term-link">
+                                                        {item.status.icon}
+                                                        <span>{item.label}:</span>
+                                                    </div>
+                                                    <div className="flex items-center gap-2">
+                                                        <span>{item.val.toFixed(1)}%</span>
+                                                        <span className="text-[10px] opacity-80 font-normal uppercase tracking-wider border px-1 rounded">{item.status.label}</span>
+                                                    </div>
+                                                </div>
+                                            ))}
+                                             <div className={`p-2 rounded-lg flex justify-between items-center text-xs font-bold border bg-white/5 border-white/10 cursor-pointer hover:bg-white/10 transition-colors`} onClick={() => setShowDefinitions('DrrMargin')}>
+                                                 <div className="flex items-center gap-2">
+                                                    <Icons.Info size={14} className="text-indigo-300" />
+                                                    <span>ДРР (от Маржи):</span>
+                                                </div>
+                                                <span>{stats.drrMargin.toFixed(1)}%</span>
+                                            </div>
+                                        </div>
+
+                                        <div className="mt-4 pt-4 border-t border-white/10">
+                                            <div className="text-xs font-bold text-white/80 uppercase tracking-wider mb-2">Вся правда о прибыли</div>
+                                            <div className="bg-white/10 p-2 rounded-lg text-xs flex justify-between items-center cursor-pointer hover:bg-white/20 mb-2" onClick={() => setShowDefinitions('PBM')}>
+                                                <span className="opacity-70 term-link">Прибыль ДО маркетинга:</span>
+                                                <span className="font-bold text-white">{formatMoney(stats.profitBeforeMarketing)}</span>
+                                            </div>
+                                            <div className="bg-white/10 p-2 rounded-lg text-xs flex justify-between items-center cursor-pointer hover:bg-white/20 mb-3" onClick={() => setShowDefinitions('MTP')}>
+                                                <span className="opacity-70 term-link">Доля маркетинга в прибыли:</span>
+                                                <span className={`font-bold ${stats.mtpStatus === 'critical' || stats.mtpStatus === 'no_profit' ? 'text-red-300' : 'text-emerald-300'}`}>
+                                                    {stats.mtpStatus === 'no_profit' ? 'Прибыли нет' : stats.mtpStatus === 'critical' ? 'Съедает всю прибыль' : `${stats.marketingShareOfProfit.toFixed(0)}%`}
+                                                </span>
+                                            </div>
+
+                                            <div className="text-xs font-bold text-white/80 uppercase tracking-wider mb-2 mt-4">Честный Маркетинг</div>
+                                            <div className="grid grid-cols-2 gap-4 text-xs mb-3">
+                                                <div className="cursor-pointer hover:bg-white/5 rounded p-1" onClick={() => setShowDefinitions('CPL')}>
+                                                    <div className="opacity-50 mb-0.5 flex items-center gap-1 term-link">Цена в отчете <Icons.HelpCircle size={8}/></div>
+                                                    <div className="font-bold text-white text-lg">{Math.round(stats.derivedCpl)} ₽</div>
+                                                </div>
+                                                <div className="cursor-pointer hover:bg-white/5 rounded p-1" onClick={() => setShowDefinitions('RealCPL')}>
+                                                    <div className="opacity-50 mb-0.5 flex items-center gap-1 term-link">Цена для бизнеса <Icons.HelpCircle size={8}/></div>
+                                                    <div className="font-bold text-white text-lg">{Math.round(stats.realCPL)} ₽</div>
+                                                </div>
+                                            </div>
+                                        </div>
+                                        <ExpertInsight stats={stats} isProfitable={isProfitable} onShowDefinition={setShowDefinitions} />
+                                    </div>
+                                </div>
+                                <FunnelVisualizer stats={stats} cpc={cpc} cpl={cpl} crClickToLead={crClickToLead} crLeadToQual={crLeadToQual} crQualToMeeting={crQualToMeeting} crMeetingToDeal={crMeetingToDeal} avgCheck={avgCheck} onStepClick={setActiveFunnelStep} />
+                                <div className="h-10"></div>
+                            </div>
+                        </div>
+                    </main>
+
+                    <div className={`lg:hidden fixed bottom-0 left-0 right-0 bg-white shadow-[0_-4px_20px_rgba(0,0,0,0.15)] z-50 transition-all duration-300 rounded-t-2xl ${isMobileMenuOpen ? 'h-[80vh]' : 'h-auto'}`}>
+                        <div className="flex justify-center pt-2 pb-1 cursor-pointer" onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}>
+                            <div className="w-12 h-1.5 bg-slate-200 rounded-full"></div>
+                        </div>
+                        <div className="px-4 pb-4 pt-2 border-b border-slate-100 safe-area-bottom">
+                            <div className="flex justify-between items-center">
+                                <div onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)} className="cursor-pointer">
+                                    <div className="text-[10px] text-slate-500 uppercase font-bold flex items-center gap-1">Прибыль {isMobileMenuOpen ? <Icons.ChevronDown size={14}/> : <Icons.ChevronUp size={14}/>}</div>
+                                    <div className={`text-xl font-bold leading-none ${isProfitable ? 'text-slate-900' : 'text-red-600'}`}>{formatMoney(stats.netProfit)}</div>
+                                </div>
+                                <a href={generateTelegramLink()} target="_blank" rel="noopener noreferrer" className="bg-blue-600 text-white px-5 py-2.5 rounded-xl font-bold text-sm shadow-md flex items-center gap-2">Отправить <Icons.Send size={14}/></a>
+                            </div>
+                        </div>
+                        {isMobileMenuOpen && (
+                            <div className="overflow-y-auto h-full px-4 pb-20 pt-4 space-y-6">
+                                <RevenueBreakdown stats={stats} isProfitable={isProfitable} />
+                                <FunnelVisualizer stats={stats} cpc={cpc} cpl={cpl} crClickToLead={crClickToLead} crLeadToQual={crLeadToQual} crQualToMeeting={crQualToMeeting} crMeetingToDeal={crMeetingToDeal} avgCheck={avgCheck} onStepClick={setActiveFunnelStep} />
+                                <div className="h-10"></div>
+                            </div>
+                        )}
+                    </div>
+                </div>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
